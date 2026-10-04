@@ -28,7 +28,8 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
-from src.analysis import load_data, ANALYSIS_DIR, loocv_r2, _base_query, json_num, dump_json
+from src.analysis import (load_data, ANALYSIS_DIR, loocv_r2, loo_resid, _base_query,
+                          json_num, dump_json)
 
 METRICS = ["alignment", "image_uniformity", "text_uniformity"]
 
@@ -77,10 +78,37 @@ def _load_models(probe, exclude_datasets=()):
     return df.reset_index()
 
 
-def _fit(df, cols):
-    """(adj R^2, LOOCV R^2) for avg zero-shot ~ `cols` via OLS."""
-    model = sm.OLS(df["zs"].to_numpy(), sm.add_constant(df[cols].to_numpy())).fit()
-    return model.rsquared_adj, loocv_r2(model)
+def _fit(df, cols, n_boot=2000, seed=0):
+    """Point estimates and percentile bootstrap CIs for ``avg zero-shot ~ cols``.
+
+    Models are resampled with replacement. Coefficients are refit on each resample;
+    the LOOCV R^2 is recomputed from the full-fit leave-one-out residuals at the
+    resampled indices rather than by re-running cross-validation inside each
+    resample, which would place duplicated models in both the fitted and the
+    held-out part of a fold and bias the interval optimistically.
+    """
+    y = df["zs"].to_numpy()
+    X = sm.add_constant(df[cols].to_numpy())
+    model = sm.OLS(y, X).fit()
+    e_loo = loo_resid(model)
+
+    rng = np.random.default_rng(seed)
+    n, coefs, loocv = len(y), [], []
+    for _ in range(n_boot):
+        i = rng.integers(0, n, n)
+        yi = y[i]
+        coefs.append(np.linalg.lstsq(X[i], yi, rcond=None)[0])
+        loocv.append(1 - np.sum(e_loo[i] ** 2) / np.sum((yi - yi.mean()) ** 2))
+
+    ci = lambda a, axis=None: np.percentile(a, [2.5, 97.5], axis=axis)
+    return {
+        "adj_r2": json_num(model.rsquared_adj),
+        "loocv_r2": json_num(loocv_r2(model)),
+        "loocv_r2_ci": [json_num(v) for v in ci(loocv)],
+        "coef": [json_num(v) for v in model.params],
+        "coef_ci": [[json_num(lo), json_num(hi)] for lo, hi in ci(np.array(coefs), 0).T],
+        "n_boot": n_boot,
+    }
 
 
 def _lovo_predictions(df, probe):
@@ -167,8 +195,7 @@ def main():
         "n_grid": int((df.kind == "grid").sum()),
         "n_weight_decay": int((df.kind == "weight_decay").sum()),
         "fits": {
-            label: dict(zip(("adj_r2", "loocv_r2"),
-                            (json_num(v) for v in _fit(df, [f"{c}_{probe}" for c in cols]))))
+            label: _fit(df, [f"{c}_{probe}" for c in cols])
             for label, cols in PREDICTOR_SETS
         },
     }

@@ -486,14 +486,17 @@ def bootstrap_ci(a, b, pct=(2.5, 97.5)):
     return float(lo), float(hi), float(means.std(ddof=1))
 
 
-def loocv_r2(model):
-    """Leave-one-out CV R^2 for a fitted statsmodels OLS via the hat-matrix (PRESS)
-    shortcut -- algebraically exact, no refitting loop."""
+def loo_resid(model):
+    """Leave-one-out residuals for a fitted statsmodels OLS via the hat-matrix
+    (PRESS) shortcut -- algebraically exact, no refitting loop."""
     h = model.get_influence().hat_matrix_diag
-    resid = np.asarray(model.resid)
+    return np.asarray(model.resid) / (1.0 - h)
+
+
+def loocv_r2(model):
+    """Leave-one-out CV R^2 for a fitted statsmodels OLS."""
     y = np.asarray(model.model.endog)
-    press = np.sum((resid / (1.0 - h)) ** 2)
-    return 1 - press / np.sum((y - y.mean()) ** 2)
+    return 1 - np.sum(loo_resid(model) ** 2) / np.sum((y - y.mean()) ** 2)
 
 
 def json_num(x):
