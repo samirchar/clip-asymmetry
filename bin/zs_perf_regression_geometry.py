@@ -4,20 +4,20 @@
 Fits simple linear models of average zero-shot accuracy on embedding geometry
 (alignment, image uniformity, text uniformity; lower is better for all) for the
 CC12M models -- the architecture grid PLUS the modality-specific weight-decay
-(degraded/fixed) runs -- at the final-epoch checkpoint. The geometry probe set is
-selectable (MSCOCO or Flickr30k) via --probe.
+(degraded/fixed) runs -- at the final-epoch checkpoint. Both geometry probe sets
+(MSCOCO and Flickr30k) are fit and reported side by side in a single run.
 
 Zero-shot is well predicted by a simple 2-term model, ZS ~ image_uniformity +
 alignment; adding text uniformity does not help. The weight-decay runs fall on the
 same relation as the grid. This is a predictive correlation, not a causal claim.
 
-The script prints a per-predictor-set fit summary (adjusted R^2 and leave-one-out
-R^2) as JSON and writes the tidy per-model table (CSV) the geometry figures are
-drawn from.
+The script prints a per-probe, per-predictor-set fit summary (adjusted R^2 and
+leave-one-out R^2 with bootstrap confidence intervals) as JSON and writes the tidy
+per-model table (CSV) the geometry figures are drawn from.
 
 Usage:
-    python bin/zs_perf_regression_geometry.py [--probe mscoco_captions|flickr30k]
-        [--exclude-datasets DATASET ...] [--out-dir data/analysis] [--out PATH]
+    python bin/zs_perf_regression_geometry.py
+        [--exclude-datasets DATASET ...] [--n-boot N] [--out-dir data/analysis] [--out PATH]
 """
 import argparse
 import sys
@@ -32,6 +32,9 @@ from src.analysis import (load_data, ANALYSIS_DIR, loocv_r2, loo_resid, _base_qu
                           json_num, dump_json)
 
 METRICS = ["alignment", "image_uniformity", "text_uniformity"]
+
+# Probe sets the geometry predictors are measured on; both are reported side by side.
+PROBES = ("mscoco_captions", "flickr30k")
 
 # Candidate predictor sets compared in the console fit summary.
 PREDICTOR_SETS = [
@@ -78,7 +81,7 @@ def _load_models(probe, exclude_datasets=()):
     return df.reset_index()
 
 
-def _fit(df, cols, n_boot=2000, seed=0):
+def _fit(df, cols, n_boot=10000, seed=0):
     """Point estimates and percentile bootstrap CIs for ``avg zero-shot ~ cols``.
 
     Models are resampled with replacement. Coefficients are refit on each resample;
@@ -144,7 +147,7 @@ def _export_figure_data(out_dir, exclude_datasets=()):
     prediction (grid models only). Consumed by bin/generate_figures.py.
     """
     frames = []
-    for probe in ("mscoco_captions", "flickr30k"):
+    for probe in PROBES:
         df = _load_models(probe, exclude_datasets)
         lovo = _lovo_predictions(df, probe)[["run_name", "zs_pred_lovo"]]
         out = df.merge(lovo, on="run_name", how="left").rename(columns={
@@ -168,14 +171,13 @@ def _suffix(exclude_datasets):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--probe", default="mscoco_captions",
-                    choices=["mscoco_captions", "flickr30k"],
-                    help="Probe set the fit summary is computed for.")
     ap.add_argument("--exclude-datasets", nargs="*", default=[], metavar="DATASET",
                     help="Datasets to drop from the zero-shot target average, e.g. "
                          "--exclude-datasets mscoco_captions flickr30k. Use this to "
                          "remove the probe datasets from the target so the fit measures "
                          "transfer to unrelated tasks rather than within-dataset overlap.")
+    ap.add_argument("--n-boot", type=int, default=10000,
+                    help="Bootstrap resamples used for the confidence intervals.")
     ap.add_argument("--out-dir", default=str(ANALYSIS_DIR),
                     help="Directory for the figure-data CSV.")
     ap.add_argument("--out", default=None,
@@ -183,22 +185,21 @@ def main():
                          "Defaults to geometry_prediction_fits[_excl-...].json.")
     args = ap.parse_args()
     out = Path(args.out_dir); out.mkdir(parents=True, exist_ok=True)
-    probe = args.probe
     exclude = tuple(args.exclude_datasets)
     out_json = args.out or str(ANALYSIS_DIR / f"geometry_prediction_fits{_suffix(exclude)}.json")
 
-    df = _load_models(probe, exclude)
-    results = {
-        "probe": probe,
-        "excluded_datasets": list(exclude),
-        "n_target_tasks": int(df["n_target_tasks"].iloc[0]),
-        "n_grid": int((df.kind == "grid").sum()),
-        "n_weight_decay": int((df.kind == "weight_decay").sum()),
-        "fits": {
-            label: _fit(df, [f"{c}_{probe}" for c in cols])
-            for label, cols in PREDICTOR_SETS
-        },
-    }
+    results = {"excluded_datasets": list(exclude), "probes": {}}
+    for probe in PROBES:
+        df = _load_models(probe, exclude)
+        results["probes"][probe] = {
+            "n_target_tasks": int(df["n_target_tasks"].iloc[0]),
+            "n_grid": int((df.kind == "grid").sum()),
+            "n_weight_decay": int((df.kind == "weight_decay").sum()),
+            "fits": {
+                label: _fit(df, [f"{c}_{probe}" for c in cols], n_boot=args.n_boot)
+                for label, cols in PREDICTOR_SETS
+            },
+        }
     dump_json(results, out_json)
 
     csv_path = _export_figure_data(out, exclude)
