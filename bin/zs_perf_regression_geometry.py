@@ -16,7 +16,8 @@ R^2) as JSON and writes the tidy per-model table (CSV) the geometry figures are
 drawn from.
 
 Usage:
-    python bin/analyze_geometry_prediction.py [--probe mscoco_captions|flickr30k] [--out-dir data/analysis] [--out PATH]
+    python bin/zs_perf_regression_geometry.py [--probe mscoco_captions|flickr30k]
+        [--exclude-datasets DATASET ...] [--out-dir data/analysis] [--out PATH]
 """
 import argparse
 import sys
@@ -46,21 +47,30 @@ def _cols(probe):
 
 
 @lru_cache(maxsize=None)
-def _load_models(probe):
+def _load_models(probe, exclude_datasets=()):
     """CC12M models (grid + weight-decay) with avg zero-shot and this probe's geometry.
 
     Geometry (grid and weight-decay alike) is pre-merged into the benchmarks table by
     ``load_data``; here we just aggregate per run and label grid vs weight-decay runs
     via the architecture-grid query.
+
+    ``exclude_datasets`` drops those datasets from the zero-shot target average. The
+    geometry predictors are measured on ``probe``, while the default target includes the
+    retrieval scores of the probe datasets themselves, so part of the fit is predicting a
+    dataset's retrieval score from geometry measured on that same dataset rather than
+    transfer to unrelated tasks. Excluding them isolates the transfer claim.
     """
     data = load_data()
     b, ct = data["benchmarks"], data["CHECKPOINT_TYPE"]
     geo = _cols(probe)
     zs = b[(b.super_task == "zeroshot") & (b.pretrain_dataset == "cc12m")
            & (b.checkpoint_type == ct)]
+    if exclude_datasets:
+        zs = zs[~zs.dataset.isin(exclude_datasets)]
     grp = zs.groupby("run_name")
     df = grp[["vision_name", "text_name", "text_params", "vision_params", *geo]].first()
     df["zs"] = grp["preferred_metric_value"].mean() * 100
+    df["n_target_tasks"] = grp.size()
     df = df.dropna(subset=geo)
     grid_runs = b.query(_base_query(data, "cc12m", "zeroshot"))["run_name"].unique()
     df["kind"] = np.where(df.index.isin(grid_runs), "grid", "weight_decay")
@@ -98,7 +108,7 @@ def _lovo_predictions(df, probe):
     return d[d.kind == "grid"].reset_index()
 
 
-def _export_figure_data(out_dir):
+def _export_figure_data(out_dir, exclude_datasets=()):
     """Write the tidy per-model table that the geometry figures are drawn from.
 
     One row per (probe, model): encoder names/params, kind (grid vs weight_decay),
@@ -107,7 +117,7 @@ def _export_figure_data(out_dir):
     """
     frames = []
     for probe in ("mscoco_captions", "flickr30k"):
-        df = _load_models(probe)
+        df = _load_models(probe, exclude_datasets)
         lovo = _lovo_predictions(df, probe)[["run_name", "zs_pred_lovo"]]
         out = df.merge(lovo, on="run_name", how="left").rename(columns={
             f"image_uniformity_{probe}": "image_uniformity",
@@ -118,9 +128,14 @@ def _export_figure_data(out_dir):
         frames.append(out[["probe", "run_name", "vision_name", "text_name",
                            "text_params", "vision_params", "kind", "image_uniformity",
                            "alignment", "zs_obs", "zs_pred_lovo"]])
-    path = Path(out_dir) / "geometry_prediction_figure_data.csv"
+    path = Path(out_dir) / (f"geometry_prediction_figure_data{_suffix(exclude_datasets)}.csv")
     pd.concat(frames, ignore_index=True).to_csv(path, index=False)
     return path
+
+
+def _suffix(exclude_datasets):
+    """Filename suffix so excluded-target runs never overwrite the published outputs."""
+    return "_excl-" + "-".join(sorted(exclude_datasets)) if exclude_datasets else ""
 
 
 def main():
@@ -128,17 +143,27 @@ def main():
     ap.add_argument("--probe", default="mscoco_captions",
                     choices=["mscoco_captions", "flickr30k"],
                     help="Probe set the fit summary is computed for.")
+    ap.add_argument("--exclude-datasets", nargs="*", default=[], metavar="DATASET",
+                    help="Datasets to drop from the zero-shot target average, e.g. "
+                         "--exclude-datasets mscoco_captions flickr30k. Use this to "
+                         "remove the probe datasets from the target so the fit measures "
+                         "transfer to unrelated tasks rather than within-dataset overlap.")
     ap.add_argument("--out-dir", default=str(ANALYSIS_DIR),
                     help="Directory for the figure-data CSV.")
-    ap.add_argument("--out", default=str(ANALYSIS_DIR / "geometry_prediction_fits.json"),
-                    help="Path to persist the JSON fit summary (also printed to stdout).")
+    ap.add_argument("--out", default=None,
+                    help="Path to persist the JSON fit summary (also printed to stdout). "
+                         "Defaults to geometry_prediction_fits[_excl-...].json.")
     args = ap.parse_args()
     out = Path(args.out_dir); out.mkdir(parents=True, exist_ok=True)
     probe = args.probe
+    exclude = tuple(args.exclude_datasets)
+    out_json = args.out or str(ANALYSIS_DIR / f"geometry_prediction_fits{_suffix(exclude)}.json")
 
-    df = _load_models(probe)
+    df = _load_models(probe, exclude)
     results = {
         "probe": probe,
+        "excluded_datasets": list(exclude),
+        "n_target_tasks": int(df["n_target_tasks"].iloc[0]),
         "n_grid": int((df.kind == "grid").sum()),
         "n_weight_decay": int((df.kind == "weight_decay").sum()),
         "fits": {
@@ -147,9 +172,9 @@ def main():
             for label, cols in PREDICTOR_SETS
         },
     }
-    dump_json(results, args.out)
+    dump_json(results, out_json)
 
-    csv_path = _export_figure_data(out)
+    csv_path = _export_figure_data(out, exclude)
     print(f"Wrote figure data: {csv_path}", file=sys.stderr)
 
 
