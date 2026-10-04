@@ -1,0 +1,32 @@
+{
+  "probe": "mscoco_captions",
+  "excluded_datasets": [
+    "mscoco_captions",
+    "flickr30k"
+  ],
+  "n_target_tasks": 26,
+  "n_grid": 30,
+  "n_weight_decay": 8,
+  "fits": {
+    "Image uniformity": {
+      "adj_r2": 0.3849667968463796,
+      "loocv_r2": 0.34866782445629885
+    },
+    "Alignment": {
+      "adj_r2": 0.06511513039383643,
+      "loocv_r2": -0.047358684595660394
+    },
+    "Text uniformity": {
+      "adj_r2": 0.30076622590461044,
+      "loocv_r2": 0.24577469831106658
+    },
+    "Image uniformity + alignment": {
+      "adj_r2": 0.8293176887901266,
+      "loocv_r2": 0.804941867412565
+    },
+    "All three": {
+      "adj_r2": 0.8331464258365922,
+      "loocv_r2": 0.7934916971897354
+    }
+  }
+}
