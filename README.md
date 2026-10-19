@@ -227,6 +227,30 @@ python bin/compute_val_loss.py --models-file <models_list.txt> \
   --output data/analysis/val_loss_ogr.parquet
 ```
 
+### Held-out CC12M split
+
+To measure retrieval on CC12M pairs never seen in training, `bin/get_wds_val_split.py` holds
+out whole training shards (with seed 0, five shards whose first 24,576 pairs form the
+held-out set), writes the held-out pairs as an eval set, and prints the remaining shards,
+which `configs/train/cc12m-base-original-val-split.json` already uses as `train_data`.
+Retrain a configuration on the remaining shards, then evaluate every epoch on the held-out
+set:
+
+```bash
+python bin/get_wds_val_split.py --wds-glob-pattern "data/cc12m-wds/cc12m-train-*.tar" \
+  --path-root . --val-output-dir data/eval_wds/cc12m_heldout/test
+
+python bin/train.py --config-file configs/train/cc12m-base-original-val-split.json \
+  --model ViT-B-16--Tiny --name my_heldout_run --resume latest --logs openclip_logs
+
+python bin/compute_val_loss.py --models-file <models_list.txt> \
+  --eval-wds-root data/eval_wds --val-datasets cc12m_heldout \
+  --epochs all --batch-size 8192 --output data/analysis/heldout_val_loss_cc12m_pt1.parquet
+```
+
+The held-out figure (`--fig heldout_recall_curves`) reads every
+`data/analysis/heldout_val_loss_cc12m_pt*.parquet`.
+
 ### Regressions
 
 `zs_perf_regression_params.py` regresses average zero-shot accuracy on the vision and text
@@ -237,6 +261,10 @@ geometry (alignment and uniformity):
 python bin/zs_perf_regression_params.py
 python bin/zs_perf_regression_geometry.py
 ```
+
+The parameter regression also fits the capacity-mismatch model with a free optimal size
+ratio (`r0`) and reports leave-one-vision-out R², which holds out all models that share a
+vision encoder.
 
 ### Significance tests
 
@@ -253,6 +281,22 @@ python bin/significance_degradation_seeds.py
 python bin/significance_degradation_tasks.py
 python bin/significance_wd_ablation_tasks.py
 python bin/significance_wd_intervention_tasks.py
+```
+
+`significance_wd_ablation_tasks.py` and `significance_wd_intervention_tasks.py` also repeat
+each sign test after grouping correlated tasks: the seven ImageNet-derived datasets, and the
+four MSCOCO and Flickr30k retrieval tasks, each count as one unit (`TASK_GROUPS` in
+`src/analysis.py`).
+
+### Model efficiency
+
+`cost_table.py` counts the parameters and forward FLOPs of the 30 configurations on the CPU;
+`gpu_bench.py` measures latency, inference throughput, training-step time and memory on one
+idle GPU:
+
+```bash
+python bin/cost_table.py   # writes data/analysis/cost_table.csv
+python bin/gpu_bench.py    # writes data/analysis/gpu_bench.csv
 ```
 
 ## Creating Architectures
@@ -318,6 +362,10 @@ Settings come from the JSON `--config-file` merged with CLI flags (CLI wins). Ke
 | `train_pre_resize`, `aug_cfg` | Image pre-resize and augmentation |
 
 Checkpoints are written to `<logs>/<name>/checkpoints/`.
+
+For the text-dropout ablation, pass `--text-dropout 0.1`. It adds dropout to the text
+encoder only: to the token plus positional embeddings, to the attention weights, and to the
+outputs of the attention and MLP blocks. The default, 0, disables it.
 
 ## Evaluating a Model
 
