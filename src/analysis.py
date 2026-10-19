@@ -616,8 +616,25 @@ def _load_train_loss_per_epoch():
     return pd.concat(frames, ignore_index=True)
 
 
+def _val_metrics_wide(v):
+    """One row per (run, epoch) of a bin/compute_val_loss.py parquet, with the held-out
+    CLIP loss and mean R@1 (%) per val dataset (``clip_val_loss_<ds>``, ``r1_<ds>``).
+
+    Mean R@1 averages image-to-text and text-to-image retrieval. Unlike the loss, it
+    depends only on how candidates are ranked, not on the learned temperature.
+    """
+    v = v.assign(
+        checkpoint_path=v["model_dir"].map(lambda x: f"{x.replace('blob', 'default')}/checkpoints"),
+        r1=(v["image_to_text_R@1"] + v["text_to_image_R@1"]) / 2 * 100,
+    )
+    wide = v.pivot_table(index=["checkpoint_path", "run_name", "model", "epoch"],
+                         columns="val_dataset", values=["clip_val_loss", "r1"])
+    wide.columns = [f"{metric}_{ds}" for metric, ds in wide.columns]
+    return wide.reset_index()
+
+
 def _load_ogr_frame():
-    """Build the OGR frame: holdout contrastive val loss + end-of-epoch train loss.
+    """Build the OGR frame: holdout CLIP loss and mean R@1 + end-of-epoch train loss.
 
     Merges data/analysis/val_loss_ogr.parquet (from bin/compute_val_loss.py) with
     the per-epoch train loss and classifies each run (best/degraded/improved).
@@ -629,17 +646,30 @@ def _load_ogr_frame():
             "  python bin/compute_val_loss.py --models-file <models_list.txt> "
             "--models-root /mnt/blob --output data/analysis/val_loss_ogr.parquet"
         )
-    ogr = pd.read_parquet(val_path)
-    ogr["checkpoint_path"] = ogr["model_dir"].apply(lambda x: f"{x.replace('blob', 'default')}/checkpoints")
-    val = ogr.pivot_table(index=["checkpoint_path", "run_name", "model", "epoch"],
-                          columns="val_dataset", values="clip_val_loss")
-    val.columns = [f"clip_val_loss_{d}" for d in val.columns]
-    val = val.reset_index()
+    val = _val_metrics_wide(pd.read_parquet(val_path))
     train = _load_train_loss_per_epoch()
     df = train.merge(val, how="right", on=["checkpoint_path", "epoch"])
     cls = df.apply(lambda r: _classify_ogr(r["run_name"], r["model"]), axis=1, result_type="expand")
     df[["vision", "text", "group"]] = cls
     return df[df["group"].notna()].copy()
+
+
+_HELDOUT_VAL_GLOB = "heldout_val_loss_cc12m_pt*.parquet"
+
+
+def _load_heldout_frame():
+    """Per-epoch retrieval on the held-out CC12M split, for the runs retrained without it.
+
+    Concatenates data/analysis/heldout_val_loss_cc12m_pt*.parquet (from
+    bin/compute_val_loss.py) and adds vision/text encoder names; R@1 is in %.
+    """
+    v = pd.concat([pd.read_parquet(f) for f in sorted(ANALYSIS_DIR.glob(_HELDOUT_VAL_GLOB))],
+                  ignore_index=True)
+    v[["vision", "text"]] = v["model"].str.split("--", expand=True)
+    v["vision"] = v["vision"].map(VISION_NAME_MAP).fillna(v["vision"])
+    r1 = ["image_to_text_R@1", "text_to_image_R@1"]
+    v[r1] = v[r1] * 100
+    return v
 
 
 _DEGRADED_FIXED_VAL_PARQUET = "val_loss_degraded_fixed_v2.parquet"
@@ -656,20 +686,13 @@ def _degraded_fixed_run_role():
 
 
 def _load_degraded_fixed_frame():
-    """Final-epoch train loss + held-out CLIP loss for each degraded/fixed run.
+    """Final-epoch train loss + held-out CLIP loss and mean R@1 for each degraded/fixed run.
 
     Merges data/analysis/val_loss_degraded_fixed_v2.parquet (from
     bin/compute_val_loss.py over a models-list file) with
     the per-epoch train loss, and tags each run with its (vision, role).
     """
-    val_path = ANALYSIS_DIR / _DEGRADED_FIXED_VAL_PARQUET
-    v = pd.read_parquet(val_path)
-    v["checkpoint_path"] = v["model_dir"].apply(
-        lambda x: f"{x.replace('blob', 'default')}/checkpoints")
-    piv = v.pivot_table(index=["checkpoint_path", "run_name", "model", "epoch"],
-                        columns="val_dataset", values="clip_val_loss")
-    piv.columns = [f"clip_val_loss_{c}" for c in piv.columns]
-    piv = piv.reset_index()
+    piv = _val_metrics_wide(pd.read_parquet(ANALYSIS_DIR / _DEGRADED_FIXED_VAL_PARQUET))
     train = _load_train_loss_per_epoch()
     df = piv.merge(train, how="left", on=["checkpoint_path", "epoch"])
     roles = _degraded_fixed_run_role()

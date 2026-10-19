@@ -31,7 +31,7 @@ from src.figures import (
 from src.analysis import (
     VISION_NAME_MAP, load_data, _base_query, refresh_wandb_cache,
     _WD_BASE, _wd_effective, _wd_classify, _load_run_configs, _DEGRADED_FIXED_VISIONS,
-    _load_ogr_frame, _load_degraded_fixed_frame, _degraded_fixed_avg_zs,
+    _load_ogr_frame, _load_heldout_frame, _load_degraded_fixed_frame, _degraded_fixed_avg_zs,
     _load_degraded_fixed_geometry, _load_geometry_fig_data, _load_learning_curves_frame,
     _load_train_loss_per_epoch, ANALYSIS_DIR,
     _load_collapse_train_loss, _COLLAPSE_BATCH_SIZE,
@@ -780,6 +780,24 @@ def _wd_ablation_panel(ax, data, pretrain_dataset="cc12m", label_values=True,
 _TEXT_ENCODERS_GRID = ["Femto", "Atto", "Nano", "Tiny", "Base", "Giant"]
 
 
+def _text_encoder_style(data):
+    """{text-encoder name: (color, legend label)} from the paper RdPu palette."""
+    tp, tl = data["text_palette"], data["text_labels"]
+    t2p = dict(data["architectures"][["text_name", "text_params"]].drop_duplicates().values)
+    return {t: (tp[p], tl.get(p, t)) for t, p in t2p.items() if p in tp}
+
+
+def _text_encoder_legend(fig, style, text_names):
+    """Shared bottom legend with one line per text encoder (in ``text_names`` order)."""
+    handles = [mpl.lines.Line2D([], [], color=style[t][0], linewidth=0.9, label=style[t][1])
+               for t in text_names if t in style]
+    fig.legend(
+        handles=handles, title="Text Encoder",
+        loc="lower center", ncol=len(handles), framealpha=0.8,
+        bbox_to_anchor=(0.5, -0.02), fontsize=7, title_fontsize=8,
+    )
+
+
 def _learning_curves(data, vision_encoder="ViT-Colossal-16"):
     """2×2 learning curves for one vision encoder.
 
@@ -787,12 +805,7 @@ def _learning_curves(data, vision_encoder="ViT-Colossal-16"):
     Columns: CC12M / CC3M. Colored by text encoder. X-axis is epoch.
     """
     combined = _load_learning_curves_frame(vision_encoder, _TEXT_ENCODERS_GRID)
-
-    tp, tl = data["text_palette"], data["text_labels"]
-    arch = data["architectures"]
-    text_name_to_params = dict(
-        arch[["text_name", "text_params"]].drop_duplicates().values
-    )
+    style = _text_encoder_style(data)
 
     datasets = ["cc12m", "cc3m"]
     metrics = [
@@ -813,11 +826,9 @@ def _learning_curves(data, vision_encoder="ViT-Colossal-16"):
                 text_data = subset[subset["text_name"] == text_name]
                 if text_data.empty:
                     continue
-                t_params = text_name_to_params.get(text_name)
-                color = tp.get(t_params, "#999999")
                 ax.plot(
                     text_data["epoch"], text_data[metric_col],
-                    linewidth=0.9, color=color,
+                    linewidth=0.9, color=style.get(text_name, ("#999999",))[0],
                 )
 
             ax.set_xlabel("Epoch" if row == 1 else "")
@@ -827,23 +838,61 @@ def _learning_curves(data, vision_encoder="ViT-Colossal-16"):
             if row == 0:
                 ax.set_title(ds.upper())
 
-    # Shared legend at the bottom
-    handles = []
-    for text_name in _TEXT_ENCODERS_GRID:
-        t_params = text_name_to_params.get(text_name)
-        if t_params and t_params in tp:
-            handles.append(
-                mpl.lines.Line2D([], [], color=tp[t_params], linewidth=0.9,
-                                 label=tl.get(t_params, text_name))
-            )
-    fig.legend(
-        handles=handles, title="Text Encoder",
-        loc="lower center", ncol=len(handles), framealpha=0.8,
-        bbox_to_anchor=(0.5, -0.02), fontsize=7, title_fontsize=8,
-    )
+    _text_encoder_legend(fig, style, _TEXT_ENCODERS_GRID)
 
     label_panels(axes)
     fig.tight_layout(rect=[0, 0.08, 1, 1])
+    return fig
+
+
+# ── Figure: held-out CC12M retrieval curves ───────────
+# Runs retrained with a held-out CC12M split: per vision encoder, its best text
+# encoder vs the oversized Giant one (the degraded configuration).
+_HELDOUT_PAIRS = {"Atto": {"best": "Tiny", "degraded": "Giant"},
+                  "Tiny": {"best": "Nano", "degraded": "Giant"},
+                  "Base": {"best": "Tiny", "degraded": "Giant"}}
+# best is dashed, like the best-architecture reference line in the weight-decay ablation
+_HELDOUT_LINESTYLE = {"best": "--", "degraded": "-"}
+_RETRIEVAL_DIRECTIONS = [("image_to_text_R@1", "Image-to-text R@1 (%)"),
+                         ("text_to_image_R@1", "Text-to-image R@1 (%)")]
+# Rows of the held-out figure: the two temperature-free R@1 rows, then the CLIP loss.
+_HELDOUT_ROWS = _RETRIEVAL_DIRECTIONS + [("clip_val_loss", "Contrastive loss")]
+
+
+def _heldout_recall_curves(data):
+    """3×3 held-out CC12M metrics per epoch (appendix).
+
+    Rows: image-to-text R@1 / text-to-image R@1 / CLIP loss; columns: Atto / Tiny /
+    Base vision encoder. Each panel compares the best text encoder (dashed) with the
+    oversized Giant one (degraded; solid), colored by text encoder as in the learning
+    curves. Unlike the held-out CLIP loss, R@1 does not depend on the learned temperature.
+    """
+    df = _load_heldout_frame()
+    style = _text_encoder_style(data)
+    fig, axes = plt.subplots(len(_HELDOUT_ROWS), len(_HELDOUT_PAIRS), figsize=(TEXTWIDTH, 6.9), sharex=True)
+    for ax in list(axes[:2].flat)[1:]:  # the R@1 panels share one y-axis; the loss row its own
+        ax.sharey(axes[0, 0])
+    for ax in axes[2, 1:]:
+        ax.sharey(axes[2, 0])
+    for row, (metric, ylabel) in enumerate(_HELDOUT_ROWS):
+        for col, (vision, texts) in enumerate(_HELDOUT_PAIRS.items()):
+            ax = axes[row, col]
+            for role, text in texts.items():
+                s = df[(df.vision == vision) & (df.text == text)].sort_values("epoch")
+                ax.plot(s["epoch"], s[metric], color=style[text][0],
+                        linestyle=_HELDOUT_LINESTYLE[role])
+            ax.set_xlabel("Epoch" if row == len(_HELDOUT_ROWS) - 1 else "")
+            ax.set_ylabel(ylabel if col == 0 else "")
+    for ax in axes.flat:
+        ax.label_outer()
+    axes[0, 0].legend(handles=[mpl.lines.Line2D([], [], color=THEME.grey_mid, linestyle=ls, label=role)
+                               for role, ls in _HELDOUT_LINESTYLE.items()],
+                      loc="upper left", fontsize=THEME.fs_annot, framealpha=0.9,
+                      handletextpad=0.3, borderpad=0.3, labelspacing=0.2)
+    label_panels(axes)
+    _text_encoder_legend(fig, style, [t for t in _TEXT_ENCODERS_GRID
+                                      if any(t in pair.values() for pair in _HELDOUT_PAIRS.values())])
+    fig.tight_layout(rect=[0, 0.055, 1, 1])
     return fig
 
 
@@ -867,8 +916,17 @@ _OGR_OFFSETS_COCO_COMBINED = {
 }
 
 
+# Held-out metric on the y-axis of the best→degraded (OGR) and degraded→fixed
+# scatters: the CLIP loss, which depends on each model's learned temperature, or
+# the temperature-free mean R@1 (see src.analysis._val_metrics_wide).
+_HELDOUT_YMETRICS = {
+    "loss": ("clip_val_loss", "CLIP loss on held out dataset"),
+    "r1": ("r1", "Mean R@1 on held out dataset (%)"),
+}
+
+
 def _ogr_plot_panel(ax, d, ycol, vcolor, offsets, show_key=True, show_ylabel=True,
-                    label_points=True, label_fontsize=8):
+                    label_points=True, label_fontsize=8, ylabel=_HELDOUT_YMETRICS["loss"][1]):
     """Draw one OGR panel (best/degraded arrows + labels) on the given axes."""
     def darken(c, f=0.75):
         r, g, b = mpl.colors.to_rgb(c)
@@ -896,7 +954,7 @@ def _ogr_plot_panel(ax, d, ycol, vcolor, offsets, show_key=True, show_ylabel=Tru
             ax.annotate(r["label"], (r["train/loss"], r[ycol]), textcoords="offset points",
                         xytext=(dx, dy), fontsize=label_fontsize, ha="left" if dx >= 0 else "right")
     if show_ylabel:
-        ax.set_ylabel("CLIP loss on held out dataset")
+        ax.set_ylabel(ylabel)
     ax.margins(x=0.16, y=0.13)
     if show_key:
         from matplotlib.lines import Line2D
@@ -925,25 +983,26 @@ def _ogr_prep(data):
     return d, vcolor
 
 
-def _ogr_overfitting_scatter(data):
+def _ogr_overfitting_scatter(data, metric="loss"):
     """Two-panel paired-arrow scatter (MSCOCO | Flickr30k) of CLIP train loss vs
-    held-out CLIP loss at the final epoch.
+    the held-out CLIP loss (``metric="loss"``) or mean R@1 (``"r1"``) at the final epoch.
 
     One point per config (best and degraded text encoder, per vision encoder),
     colored by vision encoder (paper Blues palette), marker by group. Arrows go
     best -> degraded, showing degraded configs reach lower train loss yet higher
-    held-out loss. Panels are (a) MSCOCO and (b) Flickr30k.
+    held-out loss (lower R@1). Panels are (a) MSCOCO and (b) Flickr30k.
     """
     d, vcolor = _ogr_prep(data)
+    prefix, ylabel = _HELDOUT_YMETRICS[metric]
 
     # Authored at textwidth (placed 1:1 via width=\linewidth in LaTeX) so fonts
     # match the other paper figures. The paper swaps in a manually
     # annotation-fixed export (ogr_overfitting_v2.pdf) to declutter the dense
     # per-point labels that would otherwise collide.
     fig, axes = plt.subplots(1, 2, figsize=(TEXTWIDTH, 3.3), sharex=True)
-    _ogr_plot_panel(axes[0], d, "clip_val_loss_mscoco_captions", vcolor,
-                    _OGR_OFFSETS_COCO, show_key=True, show_ylabel=True)
-    _ogr_plot_panel(axes[1], d, "clip_val_loss_flickr30k", vcolor,
+    _ogr_plot_panel(axes[0], d, f"{prefix}_mscoco_captions", vcolor,
+                    _OGR_OFFSETS_COCO, show_key=True, show_ylabel=True, ylabel=ylabel)
+    _ogr_plot_panel(axes[1], d, f"{prefix}_flickr30k", vcolor,
                     _OGR_OFFSETS_FLICKR, show_key=False, show_ylabel=False)
     fig.supxlabel("CLIP train loss", fontsize=9)
     label_panels(axes)
@@ -999,7 +1058,8 @@ def _degraded_fixed_vcolor(data):
     return lambda v: vpal.get(v2p.get(v), "#333333")
 
 
-def _df_ogr_panel(ax, d, ycol, vcolor, show_ylabel=True, show_key=True, label_pts=True):
+def _df_ogr_panel(ax, d, ycol, vcolor, show_ylabel=True, show_key=True, label_pts=True,
+                  ylabel=_HELDOUT_YMETRICS["loss"][1]):
     """One degraded→fixed overfitting panel: X=degraded, O=fixed, arrow deg→fixed."""
     mark = {"degraded": "X", "fixed": "o"}
     visions = [v for v in _DEGRADED_FIXED_VISIONS if v in set(d["vision"])]
@@ -1022,7 +1082,7 @@ def _df_ogr_panel(ax, d, ycol, vcolor, show_ylabel=True, show_key=True, label_pt
                 ax.annotate(f"{v}--Giant", (fx["train/loss"].iloc[0], fx[ycol].iloc[0]),
                             textcoords="offset points", xytext=(7, 3), fontsize=7, ha="left")
     if show_ylabel:
-        ax.set_ylabel("CLIP loss on held out dataset")
+        ax.set_ylabel(ylabel)
     ax.set_xlabel("CLIP train loss")
     ax.margins(x=0.18, y=0.15)
     if show_key:
@@ -1175,10 +1235,11 @@ def _df_geom_panel(ax, d, ds, uniformity_key, vcolor, show_key=True, label_pts=T
                   framealpha=0.9, handletextpad=0.3, borderpad=0.3, labelspacing=0.2)
 
 
-def _degraded_then_fixed_loss_grid(data):
+def _degraded_then_fixed_loss_grid(data, metric="loss"):
     """Held-out overfitting view of the generalization experiment (MSCOCO | Flickr30k).
 
-    Two-panel appendix figure: CLIP train loss (x) vs held-out CLIP loss (y) on
+    Two-panel appendix figure: CLIP train loss (x) vs the held-out CLIP loss
+    (``metric="loss"``) or mean R@1 (``"r1"``) (y) on
     (a) MSCOCO and (b) Flickr30k, with an arrow from each degraded config (X) to its
     fixed counterpart (O), coloured by vision encoder. Replaces the earlier
     single-panel Flickr-only figure; a shared single-row bottom legend
@@ -1186,11 +1247,12 @@ def _degraded_then_fixed_loss_grid(data):
     """
     d = _load_degraded_fixed_frame()
     vcolor = _degraded_fixed_vcolor(data)
+    prefix, ylabel = _HELDOUT_YMETRICS[metric]
     fig, axes = plt.subplots(1, 2, figsize=(TEXTWIDTH, 3.3), sharex=True)
-    _df_ogr_panel(axes[0], d, "clip_val_loss_mscoco_captions", vcolor,
-                  show_ylabel=True, show_key=False, label_pts=False)
+    _df_ogr_panel(axes[0], d, f"{prefix}_mscoco_captions", vcolor,
+                  show_ylabel=True, show_key=False, label_pts=False, ylabel=ylabel)
     axes[0].set_title("MSCOCO")
-    _df_ogr_panel(axes[1], d, "clip_val_loss_flickr30k", vcolor,
+    _df_ogr_panel(axes[1], d, f"{prefix}_flickr30k", vcolor,
                   show_ylabel=False, show_key=False, label_pts=False)
     axes[1].set_title("Flickr30k")
     label_panels(axes)
@@ -1743,8 +1805,10 @@ def get_figures(data):
         "wd_collapse_curves": lambda: _wd_collapse_curves(data),
 
         # Degraded -> fixed (add text WD). Appendix: held-out CLIP loss (MSCOCO |
-        # Flickr30k) + 2×2 geometry (MSCOCO/Flickr × image/text uniformity).
+        # Flickr30k), its temperature-free mean-R@1 version, and 2×2 geometry
+        # (MSCOCO/Flickr × image/text uniformity).
         "degraded_then_fixed": lambda: _degraded_then_fixed_loss_grid(data),
+        "degraded_then_fixed_r1": lambda: _degraded_then_fixed_loss_grid(data, metric="r1"),
         "degraded_fixed_geometry_grid_v2": lambda: _degraded_fixed_geometry_grid(data),
 
         # Per-group breakdowns (appendix)
@@ -1772,9 +1836,14 @@ def get_figures(data):
         "learning_curves_colossal": lambda: _learning_curves(data, "ViT-Colossal-16"),
         "learning_curves_base": lambda: _learning_curves(data, "ViT-B-16"),
 
+        # Held-out CC12M split: R@1 per epoch, best vs oversized text encoder (appendix)
+        "heldout_recall_curves": lambda: _heldout_recall_curves(data),
+
         # OGR / overfitting (best vs degraded text encoder): CLIP train loss vs
-        # held-out CLIP loss, two panels (MSCOCO | Flickr30k)
+        # held-out CLIP loss (or its temperature-free mean-R@1 version), two panels
+        # (MSCOCO | Flickr30k)
         "ogr_overfitting": lambda: _ogr_overfitting_scatter(data),
+        "ogr_overfitting_r1": lambda: _ogr_overfitting_scatter(data, metric="r1"),
 
         # Prior-work encoder-size landscape (vision vs. text-transformer params),
         # read from data/analysis/family_architecture_params.csv (data-independent).

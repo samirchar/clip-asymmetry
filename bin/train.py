@@ -1109,7 +1109,7 @@ def main(args):
     if is_amlt:
         amlt_data_dir = os.environ.get("AMLT_DATA_DIR")
         if args.train_data is not None:
-            args.train_data = os.path.join(amlt_data_dir, args.train_data.lstrip('/'))
+            args.train_data = '::'.join(os.path.join(amlt_data_dir, p.lstrip('/')) for p in args.train_data.split('::'))
         if args.val_data is not None:
             args.val_data = os.path.join(amlt_data_dir, args.val_data.lstrip('/'))
         if args.imagenet_val is not None:
