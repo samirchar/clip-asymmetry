@@ -462,16 +462,37 @@ def run_task_vec(bench, ct, run_name):
 
 
 # ── Statistics ─────────────────────────────────────────
-def sign_test(a, b):
+# Tasks whose results are strongly correlated count as one unit in the grouped sign test:
+# the seven ImageNet-derived sets (same class names and prompts) and the four MSCOCO/Flickr30k
+# retrieval tasks. Every other dataset is its own unit (30 tasks -> 21 units).
+TASK_GROUPS = {
+    **dict.fromkeys(["imagenet1k", "imagenetv2", "imagenet_sketch", "imagenet-a",
+                     "imagenet-r", "imagenet-o", "objectnet"], "imagenet"),
+    **dict.fromkeys(["mscoco_captions", "flickr30k"], "retrieval"),
+}
+
+
+def sign_test(a, b, groups=None):
     """Two-sided paired sign test over tasks; ties (d==0) excluded from n.
 
-    Returns ``(mean_delta_pct, wins, n, p)``.
+    With ``groups`` (dataset -> unit), the differences are first averaged within each
+    unit, so correlated tasks count once. Returns ``(mean_delta_pct, wins, n, p)``;
+    the mean is always over tasks.
     """
-    d = (a - b).dropna().values
+    d = (a - b).dropna()
+    mean = d.to_numpy().mean() * 100.0
+    if groups is not None:
+        d = d.groupby(d.index.str.split("|").str[0].map(lambda s: groups.get(s, s))).mean()
     w = int((d > 0).sum())
     n = int((d != 0).sum())
     p = binomtest(w, n, 0.5).pvalue if n else float("nan")
-    return d.mean() * 100.0, w, n, p
+    return mean, w, n, p
+
+
+def grouped_sign_test(a, b):
+    """Sign test with correlated tasks grouped (``TASK_GROUPS``), as a JSON-ready dict."""
+    _, w, n, p = sign_test(a, b, TASK_GROUPS)
+    return {"wins": w, "n": n, "p": json_num(p)}
 
 
 def bootstrap_ci(a, b, pct=(2.5, 97.5)):

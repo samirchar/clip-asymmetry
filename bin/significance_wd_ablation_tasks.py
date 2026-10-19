@@ -18,10 +18,8 @@ Usage:
 import argparse
 import re
 
-from scipy import stats
-
 from src.analysis import (load_data, _load_run_configs, _wd_effective, _wd_classify,
-                          json_num, dump_json, ANALYSIS_DIR)
+                          sign_test, grouped_sign_test, json_num, dump_json, ANALYSIS_DIR)
 
 
 def _wd_ablation_significance(data, pretrain_dataset="cc12m", tag=None, include_joint=True):
@@ -63,10 +61,10 @@ def _wd_ablation_significance(data, pretrain_dataset="cc12m", tag=None, include_
         # One value per zero-shot task, keyed by ``dataset|metric`` (retrieval
         # datasets contribute their two recall directions as *separate* tasks),
         # matching the task granularity used everywhere else (src.analysis
-        # run_task_vec / model_task_vec, bootstrap_significance). Values in %.
+        # run_task_vec / model_task_vec, bootstrap_significance).
         rows = abl[abl["run_name"] == run_name]
         key = rows["dataset"].astype(str) + "|" + rows["preferred_metric"].astype(str)
-        return rows.assign(key=key).groupby("key")["preferred_metric_value"].mean() * 100
+        return rows.assign(key=key).groupby("key")["preferred_metric_value"].mean()
 
     results = []
 
@@ -75,14 +73,11 @@ def _wd_ablation_significance(data, pretrain_dataset="cc12m", tag=None, include_
             return
         hv = per_task(run_of[(high, level)])
         lv = per_task(run_of[(low, level)])
-        idx = hv.index.intersection(lv.index)
-        diff = (hv.loc[idx] - lv.loc[idx]).values
-        wins = int((diff > 0).sum())
-        n_eff = len(diff) - int((diff == 0).sum())
-        p = stats.binomtest(wins, n_eff, 0.5, alternative="two-sided").pvalue
+        delta, wins, n, p = sign_test(hv, lv)
         results.append({"test": label, "high_wd": high, "low_wd": low, "level": level,
-                        "wins": wins, "n": n_eff,
-                        "mean_delta": json_num(diff.mean()), "p": json_num(p)})
+                        "wins": wins, "n": n,
+                        "mean_delta": json_num(delta), "p": json_num(p),
+                        "grouped": grouped_sign_test(hv, lv)})
 
     test("Test 1  text > vision (asymmetry)", "text", "vision", 1.0)
     if include_joint:

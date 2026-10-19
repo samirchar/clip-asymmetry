@@ -32,8 +32,8 @@ Usage:
 """
 import argparse
 
-from src.analysis import (load_data, run_task_vec, model_task_vec, sign_test, json_num,
-                          dump_json, ANALYSIS_DIR, ARCH_TAG, TEXT_GRID,
+from src.analysis import (load_data, run_task_vec, model_task_vec, sign_test, grouped_sign_test,
+                          json_num, dump_json, ANALYSIS_DIR, ARCH_TAG, TEXT_GRID,
                           VISION_MODEL_PREFIX, _DEGRADED_FIXED_VISIONS,
                           _DEGRADED_FIXED_PAIRS)
 
@@ -55,6 +55,7 @@ def _degraded_fixed_rows(data):
             "degraded": deg.mean() * 100.0,
             "fixed": fix.mean() * 100.0,
             "delta": delta, "wins": w, "n": n, "p": p,
+            "grouped": grouped_sign_test(fix, deg),
         })
     return rows
 
@@ -80,16 +81,20 @@ def _frontier_rows(data):
     for vis in _VISIONS:
         fix = run_task_vec(bench, ct, _DEGRADED_FIXED_PAIRS[vis]["fixed"])
         ref_model, ref_avg = best_for(vis)
-        delta, w, n, p = sign_test(fix, model_task_vec(bench, ct, ref_model))
+        ref = model_task_vec(bench, ct, ref_model)
+        delta, w, n, p = sign_test(fix, ref)
         rows.append({"fixed_vision": vis, "fixed_avg": fix.mean() * 100.0,
                      "ref": ref_model, "ref_avg": ref_avg, "kind": "best-per-vision",
-                     "delta": delta, "wins": w, "n": n, "p": p})
+                     "delta": delta, "wins": w, "n": n, "p": p,
+                     "grouped": grouped_sign_test(fix, ref)})
         # Giant--Giant fixed also vs. the overall-best grid model.
         if vis == "Giant" and overall_best not in (ref_model,):
-            delta, w, n, p = sign_test(fix, model_task_vec(bench, ct, overall_best))
+            ref = model_task_vec(bench, ct, overall_best)
+            delta, w, n, p = sign_test(fix, ref)
             rows.append({"fixed_vision": vis, "fixed_avg": fix.mean() * 100.0,
                          "ref": overall_best, "ref_avg": gavg[overall_best],
-                         "kind": "overall-best", "delta": delta, "wins": w, "n": n, "p": p})
+                         "kind": "overall-best", "delta": delta, "wins": w, "n": n, "p": p,
+                         "grouped": grouped_sign_test(fix, ref)})
     return rows
 
 
@@ -101,6 +106,7 @@ def _results(data):
         "fixed": json_num(r["fixed"]),
         "delta": json_num(r["delta"]),
         "wins": r["wins"], "n": r["n"], "sign_p": json_num(r["p"]),
+        "grouped": r["grouped"],
     } for r in _degraded_fixed_rows(data)]
 
     frontier = []
@@ -111,7 +117,7 @@ def _results(data):
             "fixed_vision": r["fixed_vision"], "fixed_avg": json_num(r["fixed_avg"]),
             "ref": r["ref"], "ref_avg": json_num(r["ref_avg"]), "kind": r["kind"],
             "delta": json_num(r["delta"]), "wins": r["wins"], "n": r["n"],
-            "sign_p": json_num(r["p"]), "verdict": verdict,
+            "sign_p": json_num(r["p"]), "verdict": verdict, "grouped": r["grouped"],
         })
     return {"degraded_fixed": df, "frontier": frontier}
 
