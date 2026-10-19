@@ -64,7 +64,8 @@ import warnings
 from datetime import timedelta
 from typing import Optional
 import numpy as np
-
+from torch import nn    
+import torch.nn.functional as F
 # init_distributed_device / init_distributed_device_so are adapted verbatim from
 # open_clip_train.distributed, with one change: init_process_group receives an
 # explicit timeout. openclip uses the NCCL default (10 min); when rank 0's startup
@@ -73,6 +74,34 @@ import numpy as np
 # the separate NCCL heartbeat monitor (env-only, ~8 min default) to match.
 _PG_TIMEOUT = timedelta(minutes=30)
 
+def openclip_add_text_dropout(model, p:float = 0.1):
+
+
+    #Embedding dropout
+    def add_text_embedding_dropout(text_transformer, p):
+        """Dropout on the text transformer's input (token + positional embeddings); off in eval mode."""
+        text_transformer.add_module("embed_dropout",nn.Dropout(p))
+        def pre_hook(module, args):              # args = positional inputs to module.forward, here (x,)
+            return (text_transformer.embed_dropout(args[0]),) + args[1:]
+        return text_transformer.register_forward_pre_hook(pre_hook)
+    
+    targets = dict(
+        residual_targets = [module_name for module_name,_ in model.transformer.named_modules() if module_name.endswith("ls_1") or module_name.endswith("ls_2")], # Dropout after attention softmax and after FFN activation
+        mhsa_targets = [module_name for module_name,module in model.transformer.named_modules() if isinstance(module,nn.MultiheadAttention)] #Attention dropout
+    )
+
+    for target_type, target_list in targets.items():
+        for target in target_list:
+            parent_path, child_name = target.rsplit('.',1)
+            parent = model.get_submodule('transformer.' + parent_path)
+            if target_type == "residual_targets":
+                setattr(parent,child_name,nn.Dropout(p))
+            elif target_type == "mhsa_targets":
+                child = model.get_submodule('transformer.' + target)
+                child.dropout = p
+    #Embedding dropout
+    handle = add_text_embedding_dropout(model.transformer, p=p)
+        
 
 def init_distributed_device_so(
         device: str = 'cuda',
@@ -631,6 +660,9 @@ def add_args_fn(parser):
     parser.add_argument("--beta2", type=float, default=None, help="Adam beta 2.")
     parser.add_argument("--eps", type=float, default=None, help="Adam epsilon.")
     parser.add_argument("--wd", type=float, default=0.2, help="Weight decay.")
+    parser.add_argument(
+        "--text-dropout",type=float, default=0.0, help="Dropout in the text encoder (attention, residual, embedding)."
+        )
     parser.add_argument(
         "--lr-text-scale", type=float, default=None,
         help="If set, text encoder LR = lr * lr_text_scale. Vision encoder uses lr. "
@@ -1281,6 +1313,10 @@ def main(args):
         cache_dir=args.cache_dir,
         **model_kwargs,
     )
+
+    if args.text_dropout > 0:
+        openclip_add_text_dropout(model, args.text_dropout)
+        
 
     if args.train_pre_resize is not None:
         from torchvision import transforms
