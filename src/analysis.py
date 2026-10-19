@@ -122,7 +122,7 @@ def get_wandb_training_metrics(
             # epochs; append the last logged point from run.summary so the
             # final-epoch train loss (used by the OGR / degraded-fixed figures) is
             # not lost when a run's epoch labels stop before its final step.
-            _fin = {k: run.summary.get(k) for k in ("_step", "epoch", "train/loss")}
+            _fin = {k: run.summary.get(k) for k in ("_step", "epoch", "train/loss","train/scale")}
             if _fin["_step"] is not None and (
                     "_step" not in hist.columns or hist.empty
                     or _fin["_step"] > hist["_step"].max()):
@@ -161,7 +161,11 @@ def refresh_wandb_cache(tags=None):
                 "cc3m_architecture_joint",
                 "cc12m_wd_ablation",
                 "cc12m_degraded_then_fixed",
-                "cc12m_seeds"]
+                "cc12m_seeds",
+                "text_dropout",
+                "held_out",
+                "mswd_small_text"
+                ]
     print(f"Refreshing wandb cache: entity={entity} project={project} tags={tags}")
     get_wandb_training_metrics(project=project, entity=entity, tags=tags, use_scan=True, cache=True)
 
