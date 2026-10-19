@@ -816,7 +816,9 @@ def _load_learning_curves_frame(vision_encoder, text_encoders):
     Concatenates data/wandb_cache/*.parquet, derives the dataset (cc3m/cc12m) and
     encoder names from the model string, and keeps the rows for ``vision_encoder``
     whose text encoder is in ``text_encoders`` and that have a recorded epoch.
-    Consumed by the learning-curve figures.
+    Only main-grid runs (tagged ``<dataset>_architecture_joint``) are kept, so each
+    curve is one run: the cache also holds other runs of the same model (weight-decay
+    ablations, seeds, dropout, held-out split). Consumed by the learning-curve figures.
     """
     combined = pd.concat(
         [pd.read_parquet(f) for f in WANDB_CACHE_DIR.glob("*.parquet")],
@@ -827,8 +829,11 @@ def _load_learning_curves_frame(vision_encoder, text_encoders):
     )
     combined["text_name"] = combined["model"].str.split("--").str[1]
     combined["vision_name_raw"] = combined["model"].str.split("--").str[0]
+    main_grid = np.array([f"{ds}_architecture_joint" in str(tags).split("|")
+                          for ds, tags in zip(combined["dataset"], combined["wandb_tags"])])
     return combined[
         (combined["text_name"].isin(text_encoders))
         & (combined["vision_name_raw"] == vision_encoder)
         & (combined["epoch"].notna())
+        & main_grid
     ]
