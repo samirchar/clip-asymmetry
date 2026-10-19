@@ -111,17 +111,17 @@ def _zs_cc12m_model_grid(data):
 
 
 def _zs_ceiling_coefficients():
-    """Load cached coefficients for the saturating-ceiling mismatch model."""
+    """Load cached coefficients for the saturating-ceiling mismatch model (Eq. 1, free r0)."""
     path = Path(__file__).resolve().parents[1] / "data/analysis/zs_perf_regression_params.json"
     with path.open() as f:
-        return json.load(f)["ceiling_model_coefficients"]
+        return json.load(f)["ceiling_model_free_r0_coefficients"]
 
 
 def _zs_ceiling_predict(nv_m, nt_m, coeffs):
     """Eq. 1 prediction with parameter counts in millions."""
     return ((coeffs["beta0"] + coeffs["beta1"] * np.log10(nv_m))
             * (1 - np.exp(-coeffs["k_text"] * nt_m))
-            * np.exp(-coeffs["c_mismatch"] * (np.log10(nv_m / nt_m)) ** 2))
+            * np.exp(-coeffs["c_mismatch"] * (np.log10(nv_m / nt_m) - coeffs["r0"]) ** 2))
 
 
 def _zs_fit_surface_contours(data):
