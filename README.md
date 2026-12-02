@@ -8,7 +8,7 @@ Contrastive Language-Image Pretraining (CLIP) is a building block of many machin
 
 <p align="center"><em>We train 30 CLIP models spanning vision/text encoder sizes, evaluate them across diverse tasks, and show that oversized text encoders degrade zero-shot performance due to overfitting — which modality-specific weight decay recovers.</em></p>
 
-**Paper:** *Bigger Text Encoders Can Hurt CLIP Zero-Shot Performance*, [Transactions on Machine Learning Research (TMLR), 2026](https://openreview.net/forum?id=xNXsvdAMbJ). Preprint: [arXiv:2609.05730](https://arxiv.org/abs/2609.05730).
+**Paper:** *Bigger Text Encoders Can Hurt CLIP Zero-Shot Performance*, [Transactions on Machine Learning Research (TMLR), 2026](https://openreview.net/forum?id=xNXsvdAMbJ).
 
 ## Table of Contents
 
