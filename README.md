@@ -23,7 +23,7 @@ counteract this degradation, a prerequisite for scaling CLIP reliably and effici
 
 <p align="center"><em>We train 30 CLIP models spanning vision/text encoder sizes, evaluate them across diverse tasks, and show that oversized text encoders degrade zero-shot performance due to overfitting — which modality-specific weight decay recovers.</em></p>
 
-**Paper:** *Bigger Text Encoders Can Hurt CLIP Zero-Shot Performance*, [arXiv:2609.05730](https://arxiv.org/abs/2609.05730).
+**Paper:** *Bigger Text Encoders Can Hurt CLIP Zero-Shot Performance*, [Transactions on Machine Learning Research (TMLR), 2026](https://openreview.net/forum?id=xNXsvdAMbJ). Preprint: [arXiv:2609.05730](https://arxiv.org/abs/2609.05730).
 
 ## Table of Contents
 
@@ -405,12 +405,11 @@ If you use this code or the released checkpoints, please cite:
 
 ```bibtex
 @article{char_clip_asymmetry,
-  title         = {Bigger Text Encoders Can Hurt CLIP Zero-Shot Performance},
+  title         = {Bigger Text Encoders Can Hurt {CLIP} Zero-Shot Performance},
   author        = {Char, Samir and Domingo-Enrich, Carles and Balestriero, Randall},
+  journal       = {Transactions on Machine Learning Research},
+  issn          = {2835-8856},
   year          = {2026},
-  eprint        = {2609.05730},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.CV},
-  doi           = {10.48550/arXiv.2609.05730}
+  url           = {https://openreview.net/forum?id=xNXsvdAMbJ}
 }
 ```
